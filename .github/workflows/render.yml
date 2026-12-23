@@ -1,0 +1,74 @@
+name: render-pocong-nbill27
+on: [workflow_dispatch]
+jobs:
+  chunk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {idx: 00, from_frame: 0, to_frame: 80}
+          - {idx: 01, from_frame: 80, to_frame: 160}
+          - {idx: 02, from_frame: 160, to_frame: 240}
+          - {idx: 03, from_frame: 240, to_frame: 320}
+          - {idx: 04, from_frame: 320, to_frame: 400}
+          - {idx: 05, from_frame: 400, to_frame: 480}
+          - {idx: 06, from_frame: 480, to_frame: 560}
+          - {idx: 07, from_frame: 560, to_frame: 640}
+          - {idx: 08, from_frame: 640, to_frame: 720}
+          - {idx: 09, from_frame: 720, to_frame: 800}
+          - {idx: 10, from_frame: 800, to_frame: 879}
+          - {idx: 11, from_frame: 879, to_frame: 958}
+          - {idx: 12, from_frame: 958, to_frame: 1037}
+          - {idx: 13, from_frame: 1037, to_frame: 1116}
+          - {idx: 14, from_frame: 1116, to_frame: 1195}
+          - {idx: 15, from_frame: 1195, to_frame: 1274}
+          - {idx: 16, from_frame: 1274, to_frame: 1353}
+          - {idx: 17, from_frame: 1353, to_frame: 1432}
+          - {idx: 18, from_frame: 1432, to_frame: 1511}
+          - {idx: 19, from_frame: 1511, to_frame: 1590}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - run: npm init -y >/dev/null && npm i playwright@1.49.1 && npx playwright install --with-deps chromium
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: render chunk frames
+        run: |
+          node render.mjs frames ${{ matrix.from_frame }} ${{ matrix.to_frame }}
+          ls frames | wc -l
+          ffmpeg -v error -y -framerate 30 -start_number ${{ matrix.from_frame }} -i frames/f%04d.jpg -c:v libx264 -crf 18 -preset medium -pix_fmt yuv420p ch${{ matrix.idx }}.mp4
+          ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames,width,height -of csv=p=0 ch${{ matrix.idx }}.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.idx }}
+          path: ch${{ matrix.idx }}.mp4
+  final:
+    needs: chunk
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg python3-pil python3-numpy
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: chunks
+          merge-multiple: true
+      - name: post + preview + contact sheet
+        run: |
+          ls -la chunks/
+          python3 post.py chunks final.mp4
+          ffmpeg -v error -y -i final.mp4 -vf scale=720:1280 -c:v libx264 -crf 28 -preset medium -c:a aac -b:a 128k -movflags +faststart preview-720p.mp4
+          ffmpeg -v error -y -i final.mp4 -vf "select='eq(n\,20)+eq(n\,200)+eq(n\,420)+eq(n\,640)+eq(n\,860)+eq(n\,1080)+eq(n\,1260)+eq(n\,1400)+eq(n\,1500)+eq(n\,1570)',scale=360:640,tile=5x2" -vsync vfr -frames:v 1 contact-sheet.jpg
+          ffprobe -v error -show_entries format=duration,size -show_entries stream=width,height,r_frame_rate,codec_name -of default=noprint_wrappers=1 final.mp4
+          ffmpeg -i final.mp4 -af loudnorm=print_format=json -f null - 2>&1 | tail -n 15
+          md5sum final.mp4 preview-720p.mp4 contact-sheet.jpg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-bundle
+          path: |
+            final.mp4
+            preview-720p.mp4
+            contact-sheet.jpg
